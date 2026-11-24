@@ -1,4 +1,4 @@
-// Просмотр 3D-моделей: IFC, SKP, glTF/GLB, OBJ, DAE. Всё считается в браузере.
+// Просмотр 3D-моделей: IFC, SKP, STEP, glTF/GLB, OBJ, DAE. Всё считается в браузере.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -150,7 +150,7 @@ function measureClick(hit) {
 }
 
 // ---------- открытие файлов ----------
-const LABEL = { ifc: 'IFC', skp: 'SketchUp (SKP)', glb: 'glTF (GLB)', gltf: 'glTF', obj: 'OBJ', dae: 'Collada (DAE)' };
+const LABEL = { ifc: 'IFC', skp: 'SketchUp (SKP)', stp: 'STEP', step: 'STEP', glb: 'glTF (GLB)', gltf: 'glTF', obj: 'OBJ', dae: 'Collada (DAE)' };
 const ext = (n) => (n.match(/\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase();
 $('#btnOpen').onclick = () => $('#file').click();
 $('#file').onchange = (e) => { if (e.target.files.length) openFiles([...e.target.files]); e.target.value = ''; };
@@ -159,15 +159,19 @@ $('#file').onchange = (e) => { if (e.target.files.length) openFiles([...e.target
 host.addEventListener('drop', (e) => { const f = [...e.dataTransfer.files]; if (f.length) openFiles(f); });
 
 async function openFiles(files) {
+  const openButton = $('#btnOpen');
+  if (openButton.disabled) return;
   const main = files.find((f) => LABEL[ext(f.name)]);
-  if (!main) { status('Этот формат не поддерживается. Откройте IFC, SKP, GLB/glTF, OBJ или DAE.', 'err'); return; }
+  if (!main) { status('Этот формат не поддерживается. Откройте IFC, SKP, STEP (.stp, .step), GLB/glTF, OBJ или DAE.', 'err'); return; }
   const kind = ext(main.name);
+  openButton.disabled = true;
   clearModel(); $('#welcome').hidden = true;
   busy(true, `Открываю ${main.name}…`); status('');
   const t0 = performance.now();
   try {
     if (kind === 'ifc') await loadIfc(main);
     else if (kind === 'skp') await loadSkp(main);
+    else if (kind === 'stp' || kind === 'step') await loadStep(main);
     else await loadGeneric(main, files, kind);
     fit(); applyClip();
     const n = model.ifc ? model.ifc.count : countMeshes();
@@ -177,7 +181,7 @@ async function openFiles(files) {
   } catch (err) {
     console.error(err); clearModel(); $('#welcome').hidden = false;
     status(errorText(kind, err), 'err');
-  } finally { busy(false); }
+  } finally { busy(false); openButton.disabled = false; }
 }
 function errorText(kind, err) {
   const m = String(err?.message || err);
@@ -239,6 +243,54 @@ async function loadSkp(file) {
     buildSkpTree(meshes);
   } else buildObjectTree(gltf.scene);
 }
+
+async function loadStep(file) {
+  busy(true, 'Разбираю STEP… Для большой сборки это может занять около минуты.');
+  const buffer = await file.arrayBuffer();
+  const result = await new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('step-worker.js?v=1', BASE));
+    const fail = (message) => { worker.terminate(); reject(new Error(message)); };
+    worker.onmessage = ({ data }) => {
+      worker.terminate();
+      if (data.error) reject(new Error(data.error));
+      else resolve(data);
+    };
+    worker.onerror = (event) => fail(event.message || 'Ошибка модуля STEP.');
+    worker.onmessageerror = () => fail('Не удалось получить геометрию STEP.');
+    worker.postMessage(buffer, [buffer]);
+  });
+
+  const assembly = new THREE.Group();
+  assembly.name = file.name;
+  // CAD-координаты Z вверх → Three.js Y вверх.
+  assembly.rotation.x = -Math.PI / 2;
+  root.add(assembly);
+  const addNode = (parent, node) => {
+    for (const index of node.meshes) {
+      const part = result.meshes[index];
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.BufferAttribute(part.position, 3));
+      geometry.setIndex(new THREE.BufferAttribute(part.index, 1));
+      if (part.normal) geometry.setAttribute('normal', new THREE.BufferAttribute(part.normal, 3));
+      if (part.colors) geometry.setAttribute('color', new THREE.BufferAttribute(part.colors, 3));
+      const color = part.colors ? 0xffffff : part.color ? new THREE.Color(...part.color) : 0xa4b4c5;
+      const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color, vertexColors: !!part.colors }));
+      mesh.name = part.name || node.name || 'Деталь ' + (index + 1);
+      parent.add(mesh);
+    }
+    for (const child of node.children) {
+      const group = new THREE.Group();
+      group.name = child.name || 'Сборка';
+      parent.add(group);
+      addNode(group, child);
+    }
+  };
+  addNode(assembly, result.root);
+  prepObject(assembly);
+  model = { kind: 'step', name: file.name, units: 'м' };
+  buildObjectTree(assembly);
+}
+
 function prepObject(obj) {
   obj.traverse((o) => {
     if (!o.isMesh) return;
