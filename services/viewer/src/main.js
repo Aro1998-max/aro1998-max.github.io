@@ -6,6 +6,7 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { ColladaLoader } from 'three/examples/jsm/loaders/ColladaLoader.js';
 import { approximateRvtOpenings, isEmptyRvtPanel, outlineRvtSlab } from './rvt-geometry.js';
+import { ifcPlacement } from './ifc-coordinates.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -50,28 +51,36 @@ renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, came
 
 // ---------- состояние ----------
 let model = null; // { kind, name, units, ifc?: {api, id, buckets, ranges}, objects? }
+const models = [];
+let viewOrigin = null;
 let selected = null;
 const bbox = new THREE.Box3();
 const hiddenObjects = new Set(), hiddenIfc = new Set();
-let visibilityCategories = null;
+const visibilityCategories = new WeakMap();
 
-function status(t, kind = '') { const s = $('#status'); s.textContent = t || ''; s.className = kind; }
+function status(t, kind = '') { const s = $('#status'); s.textContent = t || ''; s.title = t || ''; s.className = kind; }
 function busy(on, text = '') { $('#busy').hidden = !on; $('#busyText').textContent = text; }
 
 function clearModel() {
   closeVisibilityMenu();
-  hiddenObjects.clear(); hiddenIfc.clear(); visibilityCategories = null; showAllButton.disabled = true;
+  hiddenObjects.clear(); hiddenIfc.clear(); showAllButton.disabled = true;
   clearSelection(); clearMeasure();
   const dispose = (o) => { if (o.geometry) o.geometry.dispose(); const m = o.material; (Array.isArray(m) ? m : m ? [m] : []).forEach((x) => { x.map?.dispose(); x.dispose(); }); };
   root.traverse(dispose);
-  for (const o of model?.rvtDiscarded || []) o.traverse(dispose);
-  for (const material of model?.rvtOutlineMaterials || []) material.dispose();
+  for (const entry of models) {
+    for (const o of entry.rvtDiscarded || []) o.traverse(dispose);
+    for (const material of entry.rvtOutlineMaterials || []) material.dispose();
+    if (entry.ifc) { try { entry.ifc.api.CloseModel(entry.ifc.id); } catch {} }
+  }
   $('#rvtOptions').hidden = true;
   root.clear();
-  if (model?.ifc) { try { model.ifc.api.CloseModel(model.ifc.id); } catch {} }
+  models.length = 0;
+  viewOrigin = null;
   model = null;
   $('#tree').innerHTML = ''; $('#props').innerHTML = '<p class="hint">Выберите элемент на модели или в дереве.</p>';
   $('#info').textContent = '';
+  grid.visible = false;
+  bbox.makeEmpty();
 }
 
 // ---------- камера ----------
@@ -131,14 +140,14 @@ renderer.domElement.addEventListener('pointerup', (e) => {
     if (!clicked || !model) return;
     const hit = pick(e);
     if (!hit) return;
-    const target = model.ifc ? idFromHit(hit) : elementObject(hit.object);
+    const target = hit.object.userData.ifc ? ifcElementFromHit(hit) : elementObject(hit.object);
     if (target != null) openVisibilityMenu(e, target);
     return;
   }
   if (e.button !== 0 || !downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4) return;
   const hit = pick(e); if (measuring) { measureClick(hit); return; }
   if (!hit) { clearSelection(); return; }
-  if (model?.ifc) selectIfc(idFromHit(hit)); else selectObject(hit.object);
+  if (hit.object.userData.ifc) selectIfc(ifcElementFromHit(hit)); else selectObject(hit.object);
 });
 function pick(e) {
   const r = renderer.domElement.getBoundingClientRect();
@@ -172,7 +181,7 @@ const showAllButton = $('#btnShowAll');
 function closeVisibilityMenu() { visibilityMenu.hidden = true; visibilityAction.onclick = null; categoryAction.onclick = null; }
 
 function elementObject(object) {
-  if (model?.kind === 'rvt') {
+  if (object.userData.rvt) {
     for (let node = object; node && node !== root; node = node.parent) {
       if (node.userData.entityIndex !== undefined) return node;
     }
@@ -187,40 +196,46 @@ function objectIsVisible(object) {
 
 function markHiddenRows() {
   for (const row of $('#tree').querySelectorAll('[data-uuid], [data-eid]')) {
-    row.classList.toggle('is-hidden', row.dataset.eid === undefined
-      ? hiddenObjects.has(row.visibilityObject) : hiddenIfc.has(Number(row.dataset.eid)));
+    row.classList.toggle('is-hidden', isHidden(row.visibilityObject));
   }
   showAllButton.disabled = !hiddenObjects.size && !hiddenIfc.size;
 }
 
-function isHidden(target) { return typeof target === 'number' ? hiddenIfc.has(target) : hiddenObjects.has(target); }
+function isHidden(target) { return target?.ifc ? hiddenIfc.has(target) : hiddenObjects.has(target); }
 
 function categoryTargets(target) {
-  const { ifc, kind } = model;
-  if (!ifc && kind !== 'rvt') return [];
-  const categoryOf = (item) => ifc ? ifc.api.GetLineType(ifc.id, item) : item.userData.ifcType || item.userData.rvt?.type;
-  if (!visibilityCategories) {
-    visibilityCategories = new Map();
+  const { ifc } = target;
+  let group = target;
+  if (!ifc) {
+    while (group.parent && group.parent !== root) group = group.parent;
+    if (group.userData.kind !== 'rvt') return [];
+  }
+  const key = ifc || group;
+  const categoryOf = (item) => ifc ? ifc.api.GetLineType(ifc.id, item.eid) : item.userData.ifcType || item.userData.rvt?.type;
+  let categories = visibilityCategories.get(key);
+  if (!categories) {
+    categories = new Map();
     const add = (item) => {
       const category = categoryOf(item);
       if (!category) return;
-      if (!visibilityCategories.has(category)) visibilityCategories.set(category, new Set());
-      visibilityCategories.get(category).add(item);
+      if (!categories.has(category)) categories.set(category, new Set());
+      categories.get(category).add(item);
     };
-    if (ifc) for (const id of ifc.byId.keys()) add(id);
-    else root.traverse((object) => { if (object.isMesh) add(elementObject(object)); });
+    if (ifc) for (const eid of ifc.byId.keys()) add(ifc.elements.get(eid));
+    else group.traverse((object) => { if (object.isMesh) add(elementObject(object)); });
+    visibilityCategories.set(key, categories);
   }
-  return [...(visibilityCategories.get(categoryOf(target)) || [])];
+  return [...(categories.get(categoryOf(target)) || [])];
 }
 
 function setHidden(targets, hidden) {
   const changedBuckets = new Set();
-  const active = selected?.obj ? elementObject(selected.obj) : selected?.eid;
+  const active = selected?.obj ? elementObject(selected.obj) : selected?.target;
   for (const target of targets) {
     if (isHidden(target) === hidden) continue;
-    if (typeof target === 'number') {
+    if (target.ifc) {
       if (hidden) hiddenIfc.add(target); else hiddenIfc.delete(target);
-      for (const [mesh] of model.ifc.byId.get(target)) changedBuckets.add(mesh);
+      for (const [mesh] of target.ifc.byId.get(target.eid)) changedBuckets.add(mesh);
     } else {
       if (hidden) hiddenObjects.add(target); else hiddenObjects.delete(target);
       target.visible = !hidden;
@@ -253,8 +268,8 @@ renderer.domElement.addEventListener('contextmenu', (event) => event.preventDefa
 $('#tree').addEventListener('contextmenu', (event) => {
   const row = event.target.closest('li[data-uuid], li[data-eid]');
   if (!row) return;
-  const target = model?.ifc ? Number(row.dataset.eid) : row.visibilityObject;
-  if (model?.ifc ? !model.ifc.byId.has(target) : !target) return;
+  const target = row.visibilityObject;
+  if (!target) return;
   event.preventDefault(); closeVisibilityMenu(); openVisibilityMenu(event, target);
 });
 document.addEventListener('pointerdown', (event) => { if (!visibilityMenu.contains(event.target)) closeVisibilityMenu(); });
@@ -263,8 +278,10 @@ showAllButton.onclick = () => {
   for (const object of hiddenObjects) object.visible = true;
   hiddenObjects.clear();
   if (hiddenIfc.size) {
+    const changedBuckets = new Set();
+    for (const { ifc, eid } of hiddenIfc) for (const [mesh] of ifc.byId.get(eid)) changedBuckets.add(mesh);
     hiddenIfc.clear();
-    updateIfcVisibility(root.children);
+    updateIfcVisibility(changedBuckets);
   }
   markHiddenRows();
 };
@@ -275,9 +292,11 @@ function bindObjectRow(row, object) {
   row.classList.toggle('is-hidden', hiddenObjects.has(row.visibilityObject));
 }
 
-function bindIfcRow(row, id) {
-  row.dataset.eid = id;
-  row.classList.toggle('is-hidden', hiddenIfc.has(id));
+function bindIfcRow(row, ifc, eid) {
+  row.dataset.eid = eid;
+  row.dataset.ifc = ifc.id;
+  row.visibilityObject = ifc.byId.has(eid) ? ifc.elements.get(eid) : null;
+  row.classList.toggle('is-hidden', isHidden(row.visibilityObject));
 }
 
 // ---------- замер ----------
@@ -304,38 +323,71 @@ function measureClick(hit) {
 // ---------- открытие файлов ----------
 const LABEL = { ifc: 'IFC', rvt: 'RVT', skp: 'SketchUp (SKP)', stp: 'STEP', step: 'STEP', glb: 'glTF (GLB)', gltf: 'glTF', obj: 'OBJ', dae: 'Collada (DAE)' };
 const ext = (n) => (n.match(/\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase();
-$('#btnOpen').onclick = () => $('#file').click();
-$('#file').onchange = (e) => { if (e.target.files.length) openFiles([...e.target.files]); e.target.value = ''; };
+const canCombine = (kind) => kind === 'ifc' || kind === 'rvt';
+let addToView = false;
+$('#btnOpen').onclick = () => { addToView = false; $('#file').click(); };
+$('#btnAdd').onclick = () => { addToView = true; $('#file').click(); };
+$('#file').onchange = (e) => { if (e.target.files.length) openFiles([...e.target.files], addToView); e.target.value = ''; addToView = false; };
 ['dragenter', 'dragover'].forEach((t) => host.addEventListener(t, (e) => { e.preventDefault(); host.classList.add('drop'); }));
 ['dragleave', 'drop'].forEach((t) => host.addEventListener(t, (e) => { e.preventDefault(); host.classList.remove('drop'); }));
 host.addEventListener('drop', (e) => { const f = [...e.dataTransfer.files]; if (f.length) openFiles(f); });
 
-async function openFiles(files) {
+async function openFiles(files, append = false) {
   const openButton = $('#btnOpen');
+  const addButton = $('#btnAdd');
   if (openButton.disabled) return;
-  const main = files.find((f) => LABEL[ext(f.name)]);
-  if (!main) { status('Этот формат не поддерживается. Откройте IFC, RVT, SKP, STEP (.stp, .step), GLB/glTF, OBJ или DAE.', 'err'); return; }
-  const kind = ext(main.name);
-  openButton.disabled = true;
-  clearModel(); $('#welcome').hidden = true;
-  busy(true, `Открываю ${main.name}…`); status('');
+  const mains = files.filter((f) => LABEL[ext(f.name)]);
+  if (!mains.length) { status('Этот формат не поддерживается. Откройте IFC, RVT, SKP, STEP (.stp, .step), GLB/glTF, OBJ или DAE.', 'err'); return; }
+  if ((mains.length > 1 || (append && models.length)) && (mains.some((f) => !canCombine(ext(f.name))) || (append && models.some((entry) => !canCombine(entry.kind))))) {
+    status('В одной сборке можно открыть несколько файлов IFC и RVT.', 'err'); return;
+  }
+  openButton.disabled = true; addButton.disabled = true;
+  if (!append) clearModel();
+  $('#welcome').hidden = true;
+  closeVisibilityMenu(); clearSelection(); clearMeasure(); status('');
   const t0 = performance.now();
+  const errors = [];
   try {
-    if (kind === 'ifc') await loadIfc(main);
-    else if (kind === 'rvt') await loadRvt(main);
-    else if (kind === 'skp') await loadSkp(main);
-    else if (kind === 'stp' || kind === 'step') await loadStep(main);
-    else await loadGeneric(main, files, kind);
+    for (const main of mains) {
+      const kind = ext(main.name);
+      busy(true, `Открываю ${main.name}…`);
+      try {
+        if (kind === 'ifc') await loadIfc(main);
+        else if (kind === 'rvt') { checkCoordinates(''); await loadRvt(main); }
+        else if (kind === 'skp') await loadSkp(main);
+        else if (kind === 'stp' || kind === 'step') await loadStep(main);
+        else await loadGeneric(main, files, kind);
+        models.push(model);
+        model.size = main.size;
+      } catch (error) {
+        console.error(error);
+        errors.push(`${main.name} — ${errorText(kind, error)}`);
+      }
+    }
+    if (!models.length) { clearModel(); $('#welcome').hidden = false; status(errors.join(' · '), 'err'); return; }
+    model = models.at(-1);
     fit(); applyClip();
-    const n = model.ifc ? model.ifc.count : countMeshes();
-    const format = model.revitVersion ? `RVT · Revit ${model.revitVersion}` : LABEL[kind];
-    $('#info').textContent = `${format} · ${(main.size / 1048576).toFixed(1)} МБ · ${model.ifc ? 'элементов' : 'объектов'}: ${n} · ${dims()}`;
-    status(kind === 'rvt' ? 'RVT · геометрия может быть неполной' : `Открыто за ${((performance.now() - t0) / 1000).toFixed(1)} с`);
-    document.title = `${main.name} — Просмотр 3D-моделей`;
-  } catch (err) {
-    console.error(err); clearModel(); $('#welcome').hidden = false;
-    status(errorText(kind, err), 'err');
-  } finally { busy(false); openButton.disabled = false; }
+    if (models.length > 1) {
+      $('#info').textContent = `Сборка · файлов: ${models.length} · ${dims()}`;
+      document.title = 'Сборка моделей — Просмотр 3D-моделей';
+    } else {
+      const n = model.ifc ? model.ifc.count : countMeshes();
+      const format = model.revitVersion ? `RVT · Revit ${model.revitVersion}` : LABEL[model.kind];
+      $('#info').textContent = `${format} · ${(model.size / 1048576).toFixed(1)} МБ · ${model.ifc ? 'элементов' : 'объектов'}: ${n} · ${dims()}`;
+      document.title = `${model.name} — Просмотр 3D-моделей`;
+    }
+    const rvt = models.some((entry) => entry.kind === 'rvt');
+    const message = rvt && models.length > 1 ? 'RVT размещены по внутренним началам координат' : rvt ? 'RVT · геометрия может быть неполной' : model.crs || `Открыто за ${((performance.now() - t0) / 1000).toFixed(1)} с`;
+    status(errors.length ? errors.join(' · ') : message, errors.length ? 'err' : '');
+  } finally {
+    busy(false); openButton.disabled = false; addButton.disabled = !models.length || !models.every((entry) => canCombine(entry.kind));
+  }
+}
+
+function checkCoordinates(crs) {
+  if (models.length && (models[0].crs || '') !== crs) {
+    throw new Error('В сборке используются разные системы координат. Откройте IFC, экспортированные в одной системе.');
+  }
 }
 function errorText(kind, err) {
   const m = String(err?.message || err);
@@ -449,8 +501,11 @@ async function loadRvt(file) {
   scene.traverse((object) => replacedGeometries.delete(object.geometry));
   for (const geometry of replacedGeometries) geometry.dispose();
   model = { kind: 'rvt', name: file.name, units: 'м', revitVersion: version, rvtDiscarded: discarded, rvtOutlineMaterials: outlineMaterials };
-  $('#rvtOptions').hidden = !openings.changes.length;
+  if (openings.changes.length) $('#rvtOptions').hidden = false;
   scene.name = file.name;
+  scene.userData.kind = 'rvt';
+  if (!viewOrigin) viewOrigin = new THREE.Vector3();
+  scene.position.sub(viewOrigin);
   root.add(scene); buildObjectTree(scene);
 }
 
@@ -598,6 +653,14 @@ async function loadIfc(file) {
   busy(true, `Читаю ${file.name}…`);
   const data = new Uint8Array(await file.arrayBuffer());
   const id = api.OpenModel(data, { COORDINATE_TO_ORIGIN: true });
+  try {
+    await renderIfc(file, api, id);
+  } catch (error) {
+    api.CloseModel(id);
+    throw error;
+  }
+}
+async function renderIfc(file, api, id) {
   busy(true, 'Строю геометрию…');
   await new Promise((r) => setTimeout(r, 30));
   const buckets = new Map(); // цвет → {pos[], nrm[], idx[], ranges:[[id,start,count]]}
@@ -625,7 +688,17 @@ async function loadIfc(file) {
       b.ranges.push([eid, start, ix.length]);
     }
   });
+  if (!buckets.size) throw new Error('В IFC не найдена 3D-геометрия.');
+  const { placement, crs } = ifcPlacement(api, id);
+  checkCoordinates(crs);
+  const origin = viewOrigin || new THREE.Vector3().setFromMatrixPosition(placement);
+  const group = new THREE.Group();
+  group.name = file.name;
+  group.matrixAutoUpdate = false;
+  group.matrix.copy(placement);
+  for (let i = 0; i < 3; i++) group.matrix.elements[12 + i] -= origin.getComponent(i);
   const byId = new Map(); // id → [[mesh, start, count]]
+  const ifc = { api, id, byId, count: ids.size, elements: new Map() };
   for (const b of buckets.values()) {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
@@ -636,18 +709,26 @@ async function loadIfc(file) {
     // для выбора по треугольнику: отсортированные начала диапазонов
     mesh.userData.ranges = b.ranges;
     mesh.userData.originalRanges = b.ranges;
+    mesh.userData.ifc = ifc;
     b.ranges.forEach(([eid, s, n]) => { if (!byId.has(eid)) byId.set(eid, []); byId.get(eid).push([mesh, s, n]); });
-    root.add(mesh);
+    group.add(mesh);
   }
-  model = { kind: 'ifc', name: file.name, units: 'м', ifc: { api, id, byId, count: ids.size } };
+  for (const eid of byId.keys()) ifcTarget(ifc, eid);
   busy(true, 'Читаю структуру…');
-  await buildIfcTree(api, id);
+  await buildIfcTree(ifc, file.name);
+  model = { kind: 'ifc', name: file.name, units: 'м', ifc, crs };
+  viewOrigin = origin;
+  root.add(group);
 }
-function idFromHit(hit) {
+function ifcTarget(ifc, eid) {
+  if (!ifc.elements.has(eid)) ifc.elements.set(eid, { ifc, eid });
+  return ifc.elements.get(eid);
+}
+function ifcElementFromHit(hit) {
   const r = hit.object.userData.ranges; if (!r) return null;
   const t = hit.faceIndex * 3; let lo = 0, hi = r.length - 1;
   while (lo <= hi) { const mid = (lo + hi) >> 1; if (r[mid][1] <= t) lo = mid + 1; else hi = mid - 1; }
-  return r[hi]?.[0] ?? null;
+  return hit.object.userData.ifc.elements.get(r[hi]?.[0]);
 }
 function updateIfcVisibility(meshes) {
   for (const mesh of meshes) {
@@ -657,7 +738,7 @@ function updateIfcVisibility(meshes) {
     let offset = 0;
     const ranges = [];
     for (const [id, start, count] of userData.originalRanges) {
-      if (hiddenIfc.has(id)) continue;
+      if (hiddenIfc.has(userData.ifc.elements.get(id))) continue;
       index.array.set(original.subarray(start, start + count), offset);
       ranges.push([id, offset, count]);
       offset += count;
@@ -667,24 +748,28 @@ function updateIfcVisibility(meshes) {
     index.needsUpdate = true;
   }
 }
-function highlightIfc(eid) {
-  const parts = model.ifc.byId.get(eid) || [];
+function highlightIfc({ ifc, eid }) {
+  const parts = ifc.byId.get(eid) || [];
   for (const [mesh, s, n] of parts) {
     const src = mesh.userData.originalIndex || mesh.geometry.index.array;
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', mesh.geometry.attributes.position);
     g.setIndex(new THREE.BufferAttribute(src.slice(s, s + n), 1));
-    const h = new THREE.Mesh(g, hlMat); h.renderOrder = 5; hlGroup.add(h);
+    const h = new THREE.Mesh(g, hlMat);
+    mesh.updateWorldMatrix(true, false);
+    h.matrixAutoUpdate = false;
+    h.matrix.copy(mesh.matrixWorld);
+    h.renderOrder = 5; hlGroup.add(h);
   }
 }
 const ifcName = (api, id, eid) => { try { const l = api.GetLine(id, eid); return l?.Name?.value || l?.LongName?.value || ''; } catch { return ''; } };
 const ifcType = (api, eid, id) => { try { return api.GetNameFromTypeCode(api.GetLineType(id, eid)); } catch { return ''; } };
 const PRETTY = (t) => (t || '').replace(/^IFC/, 'Ifc').replace(/(?<=Ifc)([A-Z])([A-Z]+)/, (m, a, b) => a + b.toLowerCase());
-async function selectIfc(eid) {
-  clearSelection(); if (eid == null) return;
-  const { api, id } = model.ifc;
-  selected = { eid }; if (!hiddenIfc.has(eid)) highlightIfc(eid);
-  const li = document.querySelector(`#tree [data-eid="${eid}"]`);
+async function selectIfc(target) {
+  clearSelection(); if (!target) return;
+  const { ifc: { api, id }, eid } = target;
+  selected = { target }; if (!hiddenIfc.has(target)) highlightIfc(target);
+  const li = document.querySelector(`#tree [data-eid="${eid}"][data-ifc="${id}"]`);
   if (li) { li.classList.add('on'); li.closest('details')?.setAttribute('open', ''); li.scrollIntoView({ block: 'nearest' }); }
   const line = api.GetLine(id, eid);
   const base = [['Класс', ifcType(api, eid, id)], ['Имя', line.Name?.value || '—'], ['GlobalId', line.GlobalId?.value || '—']];
@@ -700,9 +785,10 @@ async function selectIfc(eid) {
       if (rows.length) groups.push([s.Name?.value || 'Набор свойств', rows]);
     }
   } catch (e) { console.warn(e); }
-  if (selected?.eid === eid) props(groups);
+  if (selected?.target === target) props(groups);
 }
-async function buildIfcTree(api, id) {
+async function buildIfcTree(ifc, name) {
+  const { api, id } = ifc;
   const tree = await api.properties.getSpatialStructure(id, false);
   const make = (node, depth) => {
     const kids = node.children || [];
@@ -726,19 +812,23 @@ async function buildIfcTree(api, id) {
           const gu = g.querySelector('ul');
           g.querySelector('details').addEventListener('toggle', () => {
             if (gu.childElementCount) return;
-            arr.slice(0, 3000).forEach((k) => { const x = document.createElement('li'); x.className = 'leaf'; bindIfcRow(x, k.expressID); x.textContent = ifcName(api, id, k.expressID) || `#${k.expressID}`; x.onclick = () => selectIfc(k.expressID); gu.appendChild(x); });
+            arr.slice(0, 3000).forEach((k) => { const x = document.createElement('li'); x.className = 'leaf'; bindIfcRow(x, ifc, k.expressID); x.textContent = ifcName(api, id, k.expressID) || `#${k.expressID}`; x.onclick = () => selectIfc(ifcTarget(ifc, k.expressID)); gu.appendChild(x); });
           }, { once: true });
           ul.appendChild(g);
         });
       };
       if (depth < 3) add(); else li.querySelector('details').addEventListener('toggle', add, { once: true });
-      if (!spatial) { bindIfcRow(li, node.expressID); li.querySelector('summary').addEventListener('click', () => selectIfc(node.expressID)); }
+      if (!spatial) { bindIfcRow(li, ifc, node.expressID); li.querySelector('summary').addEventListener('click', () => selectIfc(ifcTarget(ifc, node.expressID))); }
     } else {
-      li.className = 'leaf'; bindIfcRow(li, node.expressID); li.innerHTML = `<b>${esc(t)}</b> ${esc(nm)}`; li.onclick = () => selectIfc(node.expressID);
+      li.className = 'leaf'; bindIfcRow(li, ifc, node.expressID); li.innerHTML = `<b>${esc(t)}</b> ${esc(nm)}`; li.onclick = () => selectIfc(ifcTarget(ifc, node.expressID));
     }
     return li;
   };
-  const ul = document.createElement('ul'); ul.appendChild(make(tree, 0)); $('#tree').appendChild(ul);
+  const ul = document.createElement('ul');
+  const top = document.createElement('li');
+  top.innerHTML = `<details open><summary>${esc(name)}</summary><ul></ul></details>`;
+  if (tree) top.querySelector('ul').appendChild(make(tree, 0));
+  ul.appendChild(top); $('#tree').appendChild(ul);
 }
 
 // ---------- свойства ----------
@@ -749,4 +839,4 @@ function props(groups) {
 // ---------- прочее ----------
 $('#btnShot').onclick = () => { const a = document.createElement('a'); a.href = renderer.domElement.toDataURL('image/png'); a.download = (model?.name || 'model').replace(/\.[^.]+$/, '') + '.png'; a.click(); };
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { clearSelection(); if (measuring) $('#btnMeasure').click(); clearMeasure(); } if (e.key === 'f' && !e.target.closest('input,select')) fit(); });
-window.__viewer = { openFiles, get model() { return model; }, THREE, root, selectIfc };
+window.__viewer = { openFiles, get model() { return model; }, THREE, root, selectIfc: (eid) => model?.ifc && selectIfc(ifcTarget(model.ifc, eid)) };

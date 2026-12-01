@@ -14,7 +14,8 @@
   <h1>Просмотр 3D-моделей</h1>
   <span id="info"></span>
   <span id="status"></span>
-  <button id="btnOpen" class="primary">Открыть файл…</button>
+  <button id="btnOpen" class="primary">Открыть файлы…</button>
+  <button id="btnAdd" title="Добавить IFC или RVT к открытым моделям" disabled>Добавить файлы…</button>
 </header>
 <div class="body">
   <aside>
@@ -32,9 +33,10 @@
     <div id="measure" hidden></div>
     <div id="welcome">
       <h2><span class="fine">Перетащите модель сюда</span><span class="coarse">Откройте модель</span></h2>
-      <p><span class="fine">или нажмите «Открыть файл…»</span><span class="coarse">кнопкой «Открыть файл…» вверху</span></p>
+      <p><span class="fine">или нажмите «Открыть файлы…»</span><span class="coarse">кнопкой «Открыть файлы…» вверху</span></p>
       <ul class="fmts"><li>IFC</li><li>RVT — Revit 2023–2025</li><li>SKP — SketchUp 2013 и новее</li><li>STEP / STP</li><li>GLB / glTF</li><li>OBJ (+ MTL)</li><li>DAE</li></ul>
       <p class="small">Просмотр RVT экспериментальный. Часть геометрии и свойств может отсутствовать. Для других версий Revit попробуйте IFC.</p>
+      <p class="small">Можно выбрать несколько IFC или RVT для одной сборки. IFC размещаются по координатам файла. RVT размещаются по внутреннему началу координат.</p>
       <p class="small">Файл разбирается в вашем браузере и никуда не отправляется. Для OBJ и glTF можно выбрать сразу несколько файлов — материалы и текстуры подхватятся.</p>
     </div>
     <div id="busy" hidden><span class="spin"></span><span id="busyText"></span></div>
@@ -46,6 +48,6 @@
   <button id="visibilityCategory" type="button"></button>
 </div>
 <!-- сборка: npm i three@0.170.0 web-ifc@0.0.66 openskp@1.5.0 esbuild; node src/patch-openskp.cjs node_modules/openskp/dist/index.mjs; esbuild src/main.js и src/skp-worker.js (см. историю коммитов) -->
-<script type="module" src="viewer.js?v=9"></script>
+<script type="module" src="viewer.js?v=10"></script>
 </body>
 </html>
