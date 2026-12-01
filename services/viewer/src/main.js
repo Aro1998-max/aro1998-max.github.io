@@ -5,6 +5,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { ColladaLoader } from 'three/examples/jsm/loaders/ColladaLoader.js';
+import { approximateRvtOpenings, isEmptyRvtPanel, outlineRvtSlab } from './rvt-geometry.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -61,7 +62,12 @@ function clearModel() {
   closeVisibilityMenu();
   hiddenObjects.clear(); hiddenIfc.clear(); visibilityCategories = null; showAllButton.disabled = true;
   clearSelection(); clearMeasure();
-  root.traverse((o) => { if (o.geometry) o.geometry.dispose(); const m = o.material; (Array.isArray(m) ? m : m ? [m] : []).forEach((x) => { x.map?.dispose(); x.dispose(); }); });
+  const dispose = (o) => { if (o.geometry) o.geometry.dispose(); const m = o.material; (Array.isArray(m) ? m : m ? [m] : []).forEach((x) => { x.map?.dispose(); x.dispose(); }); };
+  root.traverse(dispose);
+  for (const o of model?.rvtDiscarded || []) o.traverse(dispose);
+  for (const material of model?.rvtOutlineMaterials || []) material.dispose();
+  for (const change of model?.rvtOpenings?.changes || []) (change.mesh.geometry === change.geometry ? change.original : change.geometry).dispose();
+  $('#rvtOptions').hidden = true;
   root.clear();
   if (model?.ifc) { try { model.ifc.api.CloseModel(model.ifc.id); } catch {} }
   model = null;
@@ -108,6 +114,7 @@ $('#clipFlip').onclick = () => { clipFlip = !clipFlip; applyClip(); };
 
 // ---------- выбор ----------
 const ray = new THREE.Raycaster();
+ray.params.Line.threshold = 0.075;
 const ptr = new THREE.Vector2();
 let downAt = null;
 let rightDown = null, rightDragged = false;
@@ -138,8 +145,12 @@ function pick(e) {
   const r = renderer.domElement.getBoundingClientRect();
   ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(ptr, camera);
-  const hits = ray.intersectObjects(root.children, true).filter((h) => objectIsVisible(h.object) && (clipAxis === 'off' || clip.distanceToPoint(h.point) >= -1e-6));
-  return hits[0] || null;
+  for (const hit of ray.intersectObjects(root.children, true)) {
+    if (!objectIsVisible(hit.object) || (clipAxis !== 'off' && clip.distanceToPoint(hit.point) < -1e-6)) continue;
+    if (hit.object.isMesh && !hit.object.userData.outlineOnly) return hit;
+    if (hit.object.isLineSegments && hit.object.parent?.userData.outlineOnly) return { ...hit, object: hit.object.parent };
+  }
+  return null;
 }
 const hlMat = new THREE.MeshBasicMaterial({ color: 0xff7a1a, transparent: true, opacity: 0.55, depthTest: true, polygonOffset: true, polygonOffsetFactor: -2, side: THREE.DoubleSide });
 function clearSelection() {
@@ -149,6 +160,7 @@ function clearSelection() {
     (Array.isArray(material) ? material : [material]).forEach((m) => m.dispose());
     selected.obj.material = selected.orig;
   }
+  if (selected?.outline) selected.outline.material.color.copy(selected.outlineColor);
   selected = null;
   document.querySelectorAll('#tree .on').forEach((x) => x.classList.remove('on'));
 }
@@ -391,7 +403,7 @@ async function loadSkp(file) {
 async function loadRvt(file) {
   const buffer = await file.arrayBuffer();
   const { glb, version, elements } = await new Promise((resolve, reject) => {
-    const worker = new Worker(new URL('rvt-worker.js?v=1', BASE), { type: 'module' });
+    const worker = new Worker(new URL('rvt-worker.js?v=2', BASE), { type: 'module' });
     const fail = (message) => { worker.terminate(); reject(new Error(message)); };
     worker.onmessage = ({ data }) => {
       if (data.progress) { busy(true, data.progress); return; }
@@ -405,25 +417,44 @@ async function loadRvt(file) {
   });
 
   const { scene } = await new GLTFLoader().parseAsync(glb, '');
-  let meshCount = 0;
+  const discarded = new Set(), outlineMaterials = new Set();
   scene.traverse((object) => {
     if (!object.isMesh) return;
-    meshCount++;
     let node = object;
     while (node && node.userData.entityIndex === undefined) node = node.parent;
     if (node) {
       const element = elements.get(node.userData.entityIndex);
       if (element) {
+        if (isEmptyRvtPanel(element)) { discarded.add(node); return; }
         object.name = element.name || object.name;
         object.userData.rvt = element;
+        if (element.boundsOnly) {
+          const material = outlineRvtSlab(object);
+          if (material) outlineMaterials.add(material);
+        }
       }
     }
   });
+  for (const object of discarded) object.removeFromParent();
+  let meshCount = 0;
+  scene.traverse((object) => { if (object.isMesh) meshCount++; });
   if (!meshCount) throw new Error('В файле не удалось прочитать геометрию элементов.');
-  model = { kind: 'rvt', name: file.name, units: 'м', revitVersion: version };
+  busy(true, 'Проверяю оконные проёмы…');
+  prepObject(scene);
+  const openings = await approximateRvtOpenings(scene);
+  model = { kind: 'rvt', name: file.name, units: 'м', revitVersion: version, rvtDiscarded: discarded, rvtOutlineMaterials: outlineMaterials, rvtOpenings: openings };
+  $('#rvtOptions').hidden = !openings.changes.length;
+  $('#rvtOpenings').checked = true;
+  applyRvtOpenings();
   scene.name = file.name;
-  prepObject(scene); root.add(scene); buildObjectTree(scene);
+  root.add(scene); buildObjectTree(scene);
 }
+
+function applyRvtOpenings() {
+  const enabled = $('#rvtOpenings').checked;
+  for (const { mesh, geometry, original } of model?.rvtOpenings?.changes || []) mesh.geometry = enabled ? geometry : original;
+}
+$('#rvtOpenings').onchange = () => { clearMeasure(); applyRvtOpenings(); };
 
 async function loadStep(file) {
   busy(true, 'Разбираю STEP… Для большой сборки это может занять около минуты.');
@@ -484,6 +515,11 @@ function selectObject(o) {
   clearSelection();
   if (!o) return;
   selected = { obj: o, orig: o.material };
+  if (o.userData.outlineOnly) {
+    selected.outline = o.children.find((child) => child.isLineSegments);
+    selected.outlineColor = selected.outline.material.color.clone();
+    selected.outline.material.color.set(0xff7a1a);
+  }
   const hl = (m) => { const c = m.clone(); if (c.emissive) { c.emissive.set(0xff7a1a); c.emissiveIntensity = 0.55; } else if (c.color) c.color.lerp(new THREE.Color(0xff7a1a), 0.6); return c; };
   o.material = Array.isArray(o.material) ? o.material.map(hl) : hl(o.material);
   const li = document.querySelector(`#tree [data-uuid="${o.uuid}"]`); if (li) { li.classList.add('on'); li.scrollIntoView({ block: 'nearest' }); }
@@ -494,6 +530,7 @@ function selectObject(o) {
   const rvt = o.userData.rvt;
   if (rvt) {
     const rows = [['Имя', o.name], ['Тип IFC', rvt.type], ['Уровень', rvt.level || '—'], ['Габариты', `${s.x.toFixed(2)} × ${s.z.toFixed(2)} × ${s.y.toFixed(2)} м`]];
+    if (o.userData.outlineOnly) rows.push(['Геометрия', 'Габаритный контур. Форма плиты не восстановлена.']);
     props([['Элемент Revit', rows]]); return;
   }
   const sk = o.userData.skp;
