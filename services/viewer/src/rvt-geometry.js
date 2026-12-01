@@ -3,6 +3,7 @@ import * as THREE from 'three';
 const MAX_WALL_DISTANCE = 0.45;
 const EPSILON = 1e-6;
 const EMPTY_PANEL = /^(пустая системная панель|empty system panel):\1(?::\d+)?$/i;
+const GLASS_MATERIAL = /(?:^|[^\p{L}])(?:glass|остекление|стекло)(?:$|[^\p{L}])/iu;
 
 export function isEmptyRvtPanel(element) {
   return element?.type === 'IFCPLATE' && EMPTY_PANEL.test(element.name);
@@ -46,13 +47,55 @@ function openingFromWindow(mesh) {
   return { center, direction, planes };
 }
 
+function openingFromGlassPanel(mesh) {
+  const { position } = mesh.geometry.attributes;
+  const index = mesh.geometry.index;
+  if (!position || position.count > 20000) return null;
+  const vertices = Array.from({ length: position.count }, (_, i) => new THREE.Vector3().fromBufferAttribute(position, i).applyMatrix4(mesh.matrixWorld));
+  const at = (i) => vertices[index ? index.getX(i) : i];
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), normal = new THREE.Vector3(), direction = new THREE.Vector3();
+  let largestFace = 0;
+  for (let i = 0, count = index?.count ?? vertices.length; i + 2 < count; i += 3) {
+    a.subVectors(at(i + 1), at(i));
+    b.subVectors(at(i + 2), at(i));
+    normal.crossVectors(a, b);
+    const area = normal.lengthSq();
+    if (area <= largestFace || normal.y * normal.y > area * 0.04) continue;
+    largestFace = area;
+    direction.copy(normal).setY(0).normalize();
+  }
+  if (!largestFace) return null;
+  const up = new THREE.Vector3(0, 1, 0);
+  const axes = [up.clone().cross(direction), up, direction];
+  const limits = axes.map((axis) => {
+    let min = Infinity, max = -Infinity;
+    for (const point of vertices) {
+      const projection = point.dot(axis);
+      min = Math.min(min, projection);
+      max = Math.max(max, projection);
+    }
+    return { min, max };
+  });
+  const [width, height, thickness] = limits.map(({ min, max }) => max - min);
+  if (width < 0.2 || height < 0.2 || width > 8 || height > 8 || thickness > Math.min(0.3, width * 0.3, height * 0.3)) return null;
+  const center = new THREE.Vector3();
+  axes.forEach((axis, i) => center.addScaledVector(axis, (limits[i].min + limits[i].max) / 2));
+  const depth = center.dot(direction);
+  limits[2] = { min: depth - MAX_WALL_DISTANCE, max: depth + MAX_WALL_DISTANCE };
+  const planes = axes.flatMap((axis, i) => [new THREE.Plane(axis, -limits[i].min), new THREE.Plane(axis.clone().negate(), limits[i].max)]);
+  return { center, direction, planes };
+}
+
 export async function approximateRvtOpenings(scene) {
   scene.updateMatrixWorld(true);
-  const windows = [], walls = [];
+  const glazing = [], walls = [];
   scene.traverse((mesh) => {
     if (!mesh.isMesh || Array.isArray(mesh.material)) return;
     const element = mesh.userData.rvt;
-    if (element?.type === 'IFCWINDOW' && element.openingUnresolved && mesh.material.transparent) windows.push(mesh);
+    if (mesh.material.transparent && mesh.material.opacity > 0) {
+      if (element?.type === 'IFCWINDOW' && element.openingUnresolved) glazing.push({ mesh, findOpening: openingFromWindow });
+      if (element?.type === 'IFCPLATE' && GLASS_MATERIAL.test(mesh.material.name)) glazing.push({ mesh, findOpening: openingFromGlassPanel });
+    }
     if (element?.type === 'IFCWALL' && !mesh.material.transparent && Object.keys(mesh.geometry.attributes).every((key) => key === 'position' || key === 'normal')) {
       if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
       walls.push({ mesh, box: mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld), openings: [] });
@@ -62,8 +105,8 @@ export async function approximateRvtOpenings(scene) {
   const ray = new THREE.Raycaster();
   ray.far = 2 * MAX_WALL_DISTANCE;
   let count = 0;
-  for (const window of windows) {
-    const opening = openingFromWindow(window);
+  for (const { mesh, findOpening } of glazing) {
+    const opening = findOpening(mesh);
     if (!opening) continue;
     const { center, direction, planes } = opening;
     ray.set(center.clone().addScaledVector(direction, -MAX_WALL_DISTANCE), direction);

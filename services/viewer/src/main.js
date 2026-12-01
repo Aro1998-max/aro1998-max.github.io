@@ -66,7 +66,6 @@ function clearModel() {
   root.traverse(dispose);
   for (const o of model?.rvtDiscarded || []) o.traverse(dispose);
   for (const material of model?.rvtOutlineMaterials || []) material.dispose();
-  for (const change of model?.rvtOpenings?.changes || []) (change.mesh.geometry === change.geometry ? change.original : change.geometry).dispose();
   $('#rvtOptions').hidden = true;
   root.clear();
   if (model?.ifc) { try { model.ifc.api.CloseModel(model.ifc.id); } catch {} }
@@ -442,19 +441,18 @@ async function loadRvt(file) {
   busy(true, 'Проверяю оконные проёмы…');
   prepObject(scene);
   const openings = await approximateRvtOpenings(scene);
-  model = { kind: 'rvt', name: file.name, units: 'м', revitVersion: version, rvtDiscarded: discarded, rvtOutlineMaterials: outlineMaterials, rvtOpenings: openings };
+  const replacedGeometries = new Set();
+  for (const { mesh, geometry, original } of openings.changes) {
+    replacedGeometries.add(original);
+    mesh.geometry = geometry;
+  }
+  scene.traverse((object) => replacedGeometries.delete(object.geometry));
+  for (const geometry of replacedGeometries) geometry.dispose();
+  model = { kind: 'rvt', name: file.name, units: 'м', revitVersion: version, rvtDiscarded: discarded, rvtOutlineMaterials: outlineMaterials };
   $('#rvtOptions').hidden = !openings.changes.length;
-  $('#rvtOpenings').checked = true;
-  applyRvtOpenings();
   scene.name = file.name;
   root.add(scene); buildObjectTree(scene);
 }
-
-function applyRvtOpenings() {
-  const enabled = $('#rvtOpenings').checked;
-  for (const { mesh, geometry, original } of model?.rvtOpenings?.changes || []) mesh.geometry = enabled ? geometry : original;
-}
-$('#rvtOpenings').onchange = () => { clearMeasure(); applyRvtOpenings(); };
 
 async function loadStep(file) {
   busy(true, 'Разбираю STEP… Для большой сборки это может занять около минуты.');
