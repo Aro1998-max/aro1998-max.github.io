@@ -51,11 +51,15 @@ renderer.setAnimationLoop(() => { controls.update(); renderer.render(scene, came
 let model = null; // { kind, name, units, ifc?: {api, id, buckets, ranges}, objects? }
 let selected = null;
 const bbox = new THREE.Box3();
+const hiddenObjects = new Set(), hiddenIfc = new Set();
+let visibilityCategories = null;
 
 function status(t, kind = '') { const s = $('#status'); s.textContent = t || ''; s.className = kind; }
 function busy(on, text = '') { $('#busy').hidden = !on; $('#busyText').textContent = text; }
 
 function clearModel() {
+  closeVisibilityMenu();
+  hiddenObjects.clear(); hiddenIfc.clear(); visibilityCategories = null; showAllButton.disabled = true;
   clearSelection(); clearMeasure();
   root.traverse((o) => { if (o.geometry) o.geometry.dispose(); const m = o.material; (Array.isArray(m) ? m : m ? [m] : []).forEach((x) => { x.map?.dispose(); x.dispose(); }); });
   root.clear();
@@ -106,9 +110,26 @@ $('#clipFlip').onclick = () => { clipFlip = !clipFlip; applyClip(); };
 const ray = new THREE.Raycaster();
 const ptr = new THREE.Vector2();
 let downAt = null;
-renderer.domElement.addEventListener('pointerdown', (e) => { downAt = [e.clientX, e.clientY]; });
+let rightDown = null, rightDragged = false;
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (e.button === 0) downAt = [e.clientX, e.clientY];
+  if (e.button === 2) { rightDown = [e.clientX, e.clientY]; rightDragged = false; }
+});
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if ((e.buttons & 2) && rightDown && Math.hypot(e.clientX - rightDown[0], e.clientY - rightDown[1]) > 4) rightDragged = true;
+});
 renderer.domElement.addEventListener('pointerup', (e) => {
-  if (!downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4) return;
+  if (e.button === 2) {
+    const clicked = rightDown && !rightDragged && Math.hypot(e.clientX - rightDown[0], e.clientY - rightDown[1]) <= 4;
+    rightDown = null;
+    if (!clicked || !model) return;
+    const hit = pick(e);
+    if (!hit) return;
+    const target = model.ifc ? idFromHit(hit) : elementObject(hit.object);
+    if (target != null) openVisibilityMenu(e, target);
+    return;
+  }
+  if (e.button !== 0 || !downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 4) return;
   const hit = pick(e); if (measuring) { measureClick(hit); return; }
   if (!hit) { clearSelection(); return; }
   if (model?.ifc) selectIfc(idFromHit(hit)); else selectObject(hit.object);
@@ -117,15 +138,135 @@ function pick(e) {
   const r = renderer.domElement.getBoundingClientRect();
   ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
   ray.setFromCamera(ptr, camera);
-  const hits = ray.intersectObjects(root.children, true).filter((h) => h.object.visible && (clipAxis === 'off' || clip.distanceToPoint(h.point) >= -1e-6));
+  const hits = ray.intersectObjects(root.children, true).filter((h) => objectIsVisible(h.object) && (clipAxis === 'off' || clip.distanceToPoint(h.point) >= -1e-6));
   return hits[0] || null;
 }
 const hlMat = new THREE.MeshBasicMaterial({ color: 0xff7a1a, transparent: true, opacity: 0.55, depthTest: true, polygonOffset: true, polygonOffsetFactor: -2, side: THREE.DoubleSide });
 function clearSelection() {
   hlGroup.children.forEach((m) => m.geometry.dispose()); hlGroup.clear();
-  if (selected?.obj) selected.obj.material = selected.orig;
+  if (selected?.obj) {
+    const material = selected.obj.material;
+    (Array.isArray(material) ? material : [material]).forEach((m) => m.dispose());
+    selected.obj.material = selected.orig;
+  }
   selected = null;
   document.querySelectorAll('#tree .on').forEach((x) => x.classList.remove('on'));
+}
+
+// ---------- видимость элементов ----------
+const visibilityMenu = $('#visibilityMenu');
+const visibilityAction = $('#visibilityAction');
+const categoryAction = $('#visibilityCategory');
+const showAllButton = $('#btnShowAll');
+function closeVisibilityMenu() { visibilityMenu.hidden = true; visibilityAction.onclick = null; categoryAction.onclick = null; }
+
+function elementObject(object) {
+  if (model?.kind === 'rvt') {
+    for (let node = object; node && node !== root; node = node.parent) {
+      if (node.userData.entityIndex !== undefined) return node;
+    }
+  }
+  return object;
+}
+
+function objectIsVisible(object) {
+  for (let node = object; node !== root; node = node.parent) if (!node.visible) return false;
+  return true;
+}
+
+function markHiddenRows() {
+  for (const row of $('#tree').querySelectorAll('[data-uuid], [data-eid]')) {
+    row.classList.toggle('is-hidden', row.dataset.eid === undefined
+      ? hiddenObjects.has(row.visibilityObject) : hiddenIfc.has(Number(row.dataset.eid)));
+  }
+  showAllButton.disabled = !hiddenObjects.size && !hiddenIfc.size;
+}
+
+function isHidden(target) { return typeof target === 'number' ? hiddenIfc.has(target) : hiddenObjects.has(target); }
+
+function categoryTargets(target) {
+  const { ifc, kind } = model;
+  if (!ifc && kind !== 'rvt') return [];
+  const categoryOf = (item) => ifc ? ifc.api.GetLineType(ifc.id, item) : item.userData.ifcType || item.userData.rvt?.type;
+  if (!visibilityCategories) {
+    visibilityCategories = new Map();
+    const add = (item) => {
+      const category = categoryOf(item);
+      if (!category) return;
+      if (!visibilityCategories.has(category)) visibilityCategories.set(category, new Set());
+      visibilityCategories.get(category).add(item);
+    };
+    if (ifc) for (const id of ifc.byId.keys()) add(id);
+    else root.traverse((object) => { if (object.isMesh) add(elementObject(object)); });
+  }
+  return [...(visibilityCategories.get(categoryOf(target)) || [])];
+}
+
+function setHidden(targets, hidden) {
+  const changedBuckets = new Set();
+  const active = selected?.obj ? elementObject(selected.obj) : selected?.eid;
+  for (const target of targets) {
+    if (isHidden(target) === hidden) continue;
+    if (typeof target === 'number') {
+      if (hidden) hiddenIfc.add(target); else hiddenIfc.delete(target);
+      for (const [mesh] of model.ifc.byId.get(target)) changedBuckets.add(mesh);
+    } else {
+      if (hidden) hiddenObjects.add(target); else hiddenObjects.delete(target);
+      target.visible = !hidden;
+    }
+  }
+  updateIfcVisibility(changedBuckets);
+  if (hidden && isHidden(active)) {
+    clearSelection();
+    $('#props').innerHTML = '<p class="hint">Выберите элемент на модели или в дереве.</p>';
+  }
+  markHiddenRows();
+}
+
+function openVisibilityMenu(event, target) {
+  const hidden = isHidden(target);
+  visibilityAction.textContent = hidden ? 'Показать элемент' : 'Скрыть элемент';
+  visibilityAction.onclick = () => { closeVisibilityMenu(); setHidden([target], !hidden); };
+  const category = categoryTargets(target);
+  categoryAction.hidden = !category.length;
+  const categoryHidden = category.every(isHidden);
+  categoryAction.textContent = categoryHidden ? 'Показать категорию' : 'Скрыть категорию';
+  categoryAction.onclick = () => { closeVisibilityMenu(); setHidden(category, !categoryHidden); };
+  visibilityMenu.hidden = false;
+  visibilityMenu.style.left = `${Math.max(0, Math.min(event.clientX, innerWidth - visibilityMenu.offsetWidth))}px`;
+  visibilityMenu.style.top = `${Math.max(0, Math.min(event.clientY, innerHeight - visibilityMenu.offsetHeight))}px`;
+  visibilityAction.focus({ preventScroll: true });
+}
+
+renderer.domElement.addEventListener('contextmenu', (event) => event.preventDefault());
+$('#tree').addEventListener('contextmenu', (event) => {
+  const row = event.target.closest('li[data-uuid], li[data-eid]');
+  if (!row) return;
+  const target = model?.ifc ? Number(row.dataset.eid) : row.visibilityObject;
+  if (model?.ifc ? !model.ifc.byId.has(target) : !target) return;
+  event.preventDefault(); closeVisibilityMenu(); openVisibilityMenu(event, target);
+});
+document.addEventListener('pointerdown', (event) => { if (!visibilityMenu.contains(event.target)) closeVisibilityMenu(); });
+document.addEventListener('keydown', (event) => { if (event.key === 'Escape') closeVisibilityMenu(); });
+showAllButton.onclick = () => {
+  for (const object of hiddenObjects) object.visible = true;
+  hiddenObjects.clear();
+  if (hiddenIfc.size) {
+    hiddenIfc.clear();
+    updateIfcVisibility(root.children);
+  }
+  markHiddenRows();
+};
+
+function bindObjectRow(row, object) {
+  row.dataset.uuid = object.uuid;
+  row.visibilityObject = elementObject(object);
+  row.classList.toggle('is-hidden', hiddenObjects.has(row.visibilityObject));
+}
+
+function bindIfcRow(row, id) {
+  row.dataset.eid = id;
+  row.classList.toggle('is-hidden', hiddenIfc.has(id));
 }
 
 // ---------- замер ----------
@@ -376,9 +517,9 @@ function buildSkpTree(meshes) {
     const groups = new Map(); arr.forEach((o) => { const k = o.name; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(o); });
     const gu = li.querySelector('ul');
     [...groups].sort((a, b) => a[0].localeCompare(b[0])).forEach(([name, list]) => {
-      if (list.length === 1) { const x = document.createElement('li'); x.className = 'leaf'; x.dataset.uuid = list[0].uuid; x.textContent = name; x.onclick = () => selectObject(list[0]); gu.appendChild(x); return; }
+      if (list.length === 1) { const x = document.createElement('li'); x.className = 'leaf'; bindObjectRow(x, list[0]); x.textContent = name; x.onclick = () => selectObject(list[0]); gu.appendChild(x); return; }
       const g = document.createElement('li'); g.innerHTML = `<details><summary>${esc(name)} <small>${list.length}</small></summary><ul></ul></details>`;
-      const u2 = g.querySelector('ul'); list.slice(0, 3000).forEach((o, i) => { const x = document.createElement('li'); x.className = 'leaf'; x.dataset.uuid = o.uuid; x.textContent = `${name} · ${i + 1}`; x.onclick = () => selectObject(o); u2.appendChild(x); });
+      const u2 = g.querySelector('ul'); list.slice(0, 3000).forEach((o, i) => { const x = document.createElement('li'); x.className = 'leaf'; bindObjectRow(x, o); x.textContent = `${name} · ${i + 1}`; x.onclick = () => selectObject(o); u2.appendChild(x); });
       gu.appendChild(g);
     });
     ul.appendChild(li);
@@ -396,9 +537,9 @@ function buildObjectTree(obj) {
       const ul = li.querySelector('ul');
       const add = () => { if (ul.childElementCount) return; kids.slice(0, 2000).forEach((c) => { const x = make(c, depth + 1); if (x) ul.appendChild(x); }); };
       if (depth < 1) add(); else li.querySelector('details').addEventListener('toggle', add, { once: true });
-      if (o.isMesh) { li.dataset.uuid = o.uuid; li.querySelector('summary').onclick = () => selectObject(o); }
+      if (o.isMesh) { bindObjectRow(li, o); li.querySelector('summary').onclick = () => selectObject(o); }
     } else {
-      li.textContent = name; li.className = 'leaf'; li.dataset.uuid = o.uuid; li.onclick = () => selectObject(o);
+      li.textContent = name; li.className = 'leaf'; bindObjectRow(li, o); li.onclick = () => selectObject(o);
     }
     return li;
   };
@@ -459,6 +600,7 @@ async function loadIfc(file) {
     const mesh = new THREE.Mesh(geo, mat);
     // для выбора по треугольнику: отсортированные начала диапазонов
     mesh.userData.ranges = b.ranges;
+    mesh.userData.originalRanges = b.ranges;
     b.ranges.forEach(([eid, s, n]) => { if (!byId.has(eid)) byId.set(eid, []); byId.get(eid).push([mesh, s, n]); });
     root.add(mesh);
   }
@@ -472,10 +614,28 @@ function idFromHit(hit) {
   while (lo <= hi) { const mid = (lo + hi) >> 1; if (r[mid][1] <= t) lo = mid + 1; else hi = mid - 1; }
   return r[hi]?.[0] ?? null;
 }
+function updateIfcVisibility(meshes) {
+  for (const mesh of meshes) {
+    const { geometry, userData } = mesh;
+    const index = geometry.index;
+    const original = userData.originalIndex ??= index.array.slice();
+    let offset = 0;
+    const ranges = [];
+    for (const [id, start, count] of userData.originalRanges) {
+      if (hiddenIfc.has(id)) continue;
+      index.array.set(original.subarray(start, start + count), offset);
+      ranges.push([id, offset, count]);
+      offset += count;
+    }
+    userData.ranges = ranges;
+    geometry.setDrawRange(0, offset);
+    index.needsUpdate = true;
+  }
+}
 function highlightIfc(eid) {
   const parts = model.ifc.byId.get(eid) || [];
   for (const [mesh, s, n] of parts) {
-    const src = mesh.geometry.index.array;
+    const src = mesh.userData.originalIndex || mesh.geometry.index.array;
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', mesh.geometry.attributes.position);
     g.setIndex(new THREE.BufferAttribute(src.slice(s, s + n), 1));
@@ -488,7 +648,7 @@ const PRETTY = (t) => (t || '').replace(/^IFC/, 'Ifc').replace(/(?<=Ifc)([A-Z])(
 async function selectIfc(eid) {
   clearSelection(); if (eid == null) return;
   const { api, id } = model.ifc;
-  selected = { eid }; highlightIfc(eid);
+  selected = { eid }; if (!hiddenIfc.has(eid)) highlightIfc(eid);
   const li = document.querySelector(`#tree [data-eid="${eid}"]`);
   if (li) { li.classList.add('on'); li.closest('details')?.setAttribute('open', ''); li.scrollIntoView({ block: 'nearest' }); }
   const line = api.GetLine(id, eid);
@@ -531,15 +691,15 @@ async function buildIfcTree(api, id) {
           const gu = g.querySelector('ul');
           g.querySelector('details').addEventListener('toggle', () => {
             if (gu.childElementCount) return;
-            arr.slice(0, 3000).forEach((k) => { const x = document.createElement('li'); x.className = 'leaf'; x.dataset.eid = k.expressID; x.textContent = ifcName(api, id, k.expressID) || `#${k.expressID}`; x.onclick = () => selectIfc(k.expressID); gu.appendChild(x); });
+            arr.slice(0, 3000).forEach((k) => { const x = document.createElement('li'); x.className = 'leaf'; bindIfcRow(x, k.expressID); x.textContent = ifcName(api, id, k.expressID) || `#${k.expressID}`; x.onclick = () => selectIfc(k.expressID); gu.appendChild(x); });
           }, { once: true });
           ul.appendChild(g);
         });
       };
       if (depth < 3) add(); else li.querySelector('details').addEventListener('toggle', add, { once: true });
-      if (!spatial) { li.dataset.eid = node.expressID; li.querySelector('summary').addEventListener('click', () => selectIfc(node.expressID)); }
+      if (!spatial) { bindIfcRow(li, node.expressID); li.querySelector('summary').addEventListener('click', () => selectIfc(node.expressID)); }
     } else {
-      li.className = 'leaf'; li.dataset.eid = node.expressID; li.innerHTML = `<b>${esc(t)}</b> ${esc(nm)}`; li.onclick = () => selectIfc(node.expressID);
+      li.className = 'leaf'; bindIfcRow(li, node.expressID); li.innerHTML = `<b>${esc(t)}</b> ${esc(nm)}`; li.onclick = () => selectIfc(node.expressID);
     }
     return li;
   };

@@ -6,7 +6,7 @@
 <title>Просмотр 3D-моделей — IFC, RVT, SKP, STEP, GLB, OBJ, DAE</title>
 <meta name="description" content="Откройте IFC, Revit (RVT), SketchUp (SKP), STEP (STP), glTF/GLB, OBJ или DAE прямо в браузере. Файл никуда не отправляется.">
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="viewer.css?v=4">
+<link rel="stylesheet" href="viewer.css?v=5">
 </head>
 <body>
 <header>
@@ -26,6 +26,7 @@
       <span class="grp"><button data-viewdir="iso" title="Показать всю модель (F)">Вся модель</button><button data-viewdir="top">Сверху</button><button data-viewdir="front">Спереди</button><button data-viewdir="side">Сбоку</button></span>
       <span class="grp">Сечение <select id="clipAxis"><option value="off">нет</option><option value="y">по высоте</option><option value="x">по X</option><option value="z">по Y</option></select><input id="clipPos" type="range" min="0" max="1000" value="500" disabled aria-label="Положение сечения"><button id="clipFlip" title="Развернуть сечение">⇅</button></span>
       <span class="grp"><button id="btnMeasure">Замер</button><button id="btnShot" title="Сохранить картинку">Снимок</button></span>
+      <span class="grp"><button id="btnShowAll" title="Вернуть скрытые элементы" disabled>Показать всё</button></span>
     </div>
     <div id="measure" hidden></div>
     <div id="welcome">
@@ -39,7 +40,11 @@
   </main>
 </div>
 <input id="file" type="file" accept=".ifc,.rvt,.skp,.stp,.step,.glb,.gltf,.obj,.mtl,.dae,.bin,.png,.jpg,.jpeg" multiple hidden>
+<div id="visibilityMenu" aria-label="Видимость элементов" hidden>
+  <button id="visibilityAction" type="button"></button>
+  <button id="visibilityCategory" type="button"></button>
+</div>
 <!-- сборка: npm i three@0.170.0 web-ifc@0.0.66 openskp@1.5.0 esbuild; node src/patch-openskp.cjs node_modules/openskp/dist/index.mjs; esbuild src/main.js и src/skp-worker.js (см. историю коммитов) -->
-<script type="module" src="viewer.js?v=6"></script>
+<script type="module" src="viewer.js?v=7"></script>
 </body>
 </html>

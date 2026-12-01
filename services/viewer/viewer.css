@@ -24,6 +24,7 @@ aside{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax
 #tree .leaf{display:block}
 #tree summary:hover,#tree .leaf:hover{background:#eef3f8}
 #tree .on>summary,#tree .leaf.on,#tree li.on>details>summary{background:#fde6d5}
+#tree .leaf.is-hidden,#tree li.is-hidden>details>summary{color:#667686;text-decoration:line-through}
 #tree small{color:#8a97a6}
 #tree b{font-weight:600;color:#3b4a5c}
 .hint{color:#7b8794;margin:8px 6px}
@@ -38,6 +39,10 @@ main.drop::after{content:'Отпустите файл';position:absolute;inset:1
 .tools{position:absolute;left:12px;right:12px;top:12px;display:flex;flex-wrap:wrap;gap:8px;pointer-events:none}
 .grp{display:flex;align-items:center;gap:4px;padding:4px;background:rgba(255,255,255,.92);border:1px solid #dfe4ea;border-radius:8px;pointer-events:auto;font-size:13px;color:#5b6b80}
 .grp button,.grp select{padding:4px 9px;font-size:13px}
+#visibilityMenu{position:fixed;z-index:10;display:grid;min-width:170px;padding:4px;border:1px solid #dfe4ea;border-radius:8px;background:#fff;box-shadow:0 4px 16px #1c263033}
+#visibilityMenu button{text-align:left;border:0;border-radius:4px}
+#visibilityMenu button:hover,#visibilityMenu button:focus-visible{background:#eef3f8;color:#005a9e}
+#btnShowAll:disabled{opacity:.55;cursor:default}
 #clipPos{width:120px}
 #measure{position:absolute;left:12px;bottom:12px;padding:6px 12px;background:#fff;border:1px solid #d64545;border-radius:8px;color:#a12f2f;font-weight:600}
 #welcome{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px;pointer-events:none}
