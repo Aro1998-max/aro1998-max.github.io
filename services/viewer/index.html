@@ -6,7 +6,7 @@
 <title>Просмотр 3D-моделей — IFC, RVT, SKP, STEP, GLB, OBJ, DAE</title>
 <meta name="description" content="Откройте IFC, Revit (RVT), SketchUp (SKP), STEP (STP), glTF/GLB, OBJ или DAE прямо в браузере. Файл никуда не отправляется.">
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="viewer.css?v=8">
+<link rel="stylesheet" href="viewer.css?v=9">
 </head>
 <body>
 <header>
@@ -28,6 +28,7 @@
       <span class="grp">Сечение <select id="clipAxis"><option value="off">нет</option><option value="y">по высоте</option><option value="x">по X</option><option value="z">по Y</option></select><input id="clipPos" type="range" min="0" max="1000" value="500" disabled aria-label="Положение сечения"><button id="clipFlip" title="Развернуть сечение">⇅</button></span>
       <span class="grp"><button id="btnMeasure">Замер</button><button id="btnShot" title="Сохранить картинку">Снимок</button></span>
       <span class="grp"><button id="btnShowAll" title="Вернуть скрытые элементы" disabled>Показать всё</button></span>
+      <span class="grp" id="rvtOffsets" hidden><button type="button">Разместить RVT…</button></span>
       <label id="rvtOptions" class="grp" hidden title="Приближённые проёмы по габаритам остекления. Коррекция включена постоянно."><input id="rvtOpenings" type="checkbox" checked disabled> Проёмы RVT (прибл.)</label>
     </div>
     <div id="measure" hidden></div>
@@ -51,11 +52,25 @@
     <div><button value="cancel" autofocus>Отмена</button> <button class="primary" value="internal">Совместить внутренние начала</button></div>
   </form>
 </dialog>
+<dialog id="rvtOffsetDialog" class="placement-dialog" aria-labelledby="rvtOffsetTitle">
+  <form method="dialog" id="rvtOffsetForm">
+    <h2 id="rvtOffsetTitle">Разместить RVT</h2>
+    <label>Модель <select id="rvtOffsetModel"></select></label>
+    <p>Введите смещение относительно внутреннего начала модели и поворот вокруг вертикали в направлении от X к Y.</p>
+    <fieldset><legend>Преобразование</legend>
+      <label>X, м <input type="number" step="any" required></label>
+      <label>Y, м <input type="number" step="any" required></label>
+      <label>Z, м <input type="number" step="any" required></label>
+      <label>Поворот, ° <input type="number" step="any" required></label>
+    </fieldset>
+    <div><button value="cancel" formnovalidate>Отмена</button> <button class="primary" value="apply">Применить</button></div>
+  </form>
+</dialog>
 <div id="visibilityMenu" aria-label="Видимость элементов" hidden>
   <button id="visibilityAction" type="button"></button>
   <button id="visibilityCategory" type="button"></button>
 </div>
 <!-- сборка: npm i three@0.170.0 web-ifc@0.0.66 openskp@1.5.0 esbuild; node src/patch-openskp.cjs node_modules/openskp/dist/index.mjs; esbuild src/main.js и src/skp-worker.js (см. историю коммитов) -->
-<script type="module" src="viewer.js?v=11"></script>
+<script type="module" src="viewer.js?v=12"></script>
 </body>
 </html>

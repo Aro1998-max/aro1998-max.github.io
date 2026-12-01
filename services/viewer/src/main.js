@@ -73,6 +73,7 @@ function clearModel() {
     if (entry.ifc) { try { entry.ifc.api.CloseModel(entry.ifc.id); } catch {} }
   }
   $('#rvtOptions').hidden = true;
+  $('#rvtOffsets').hidden = true;
   root.clear();
   models.length = 0;
   viewOrigin = null;
@@ -376,6 +377,7 @@ async function openFiles(files, append = false) {
     }
     if (!models.length) { clearModel(); $('#welcome').hidden = false; status(errors.join(' · '), 'err'); return; }
     model = models.at(-1);
+    $('#rvtOffsets').hidden = models.length < 2 || !models.some((entry) => entry.kind === 'rvt');
     fit(); applyClip();
     if (models.length > 1) {
       $('#info').textContent = `Сборка · файлов: ${models.length} · ${dims()}`;
@@ -516,8 +518,37 @@ async function loadRvt(file) {
   scene.userData.kind = 'rvt';
   if (!viewOrigin) viewOrigin = new THREE.Vector3();
   scene.position.sub(viewOrigin);
+  model.placement = { scene, origin: scene.position.clone(), offsets: [0, 0, 0, 0] };
   root.add(scene); buildObjectTree(scene);
 }
+
+const offsetDialog = $('#rvtOffsetDialog');
+const offsetModel = $('#rvtOffsetModel');
+const offsetFields = [...offsetDialog.querySelectorAll('input[type="number"]')];
+function showOffsets() {
+  const entry = models[Number(offsetModel.value)];
+  entry.placement.offsets.forEach((value, i) => { offsetFields[i].value = value; });
+}
+$('#rvtOffsets').onclick = () => {
+  offsetModel.replaceChildren();
+  models.forEach((entry, i) => { if (entry.placement) offsetModel.add(new Option(entry.name, i)); });
+  showOffsets();
+  offsetDialog.showModal();
+};
+offsetModel.onchange = showOffsets;
+$('#rvtOffsetForm').onsubmit = (event) => {
+  if (event.submitter?.value !== 'apply') return;
+  const { placement } = models[Number(offsetModel.value)];
+  const [x, y, z, angle] = offsetFields.map((field) => field.valueAsNumber);
+  if (![x, y, z, angle].every(Number.isFinite)) { event.preventDefault(); return; }
+  placement.offsets = [x, y, z, angle];
+  // Координаты Revit X/Y/Z преобразуются в координаты сцены X/−Z/Y.
+  placement.scene.position.copy(placement.origin).add(new THREE.Vector3(x, z, -y));
+  placement.scene.rotation.y = THREE.MathUtils.degToRad(angle);
+  clearSelection(); clearMeasure(); fit(); applyClip();
+  $('#info').textContent = `Сборка · файлов: ${models.length} · ${dims()}`;
+  status('К RVT применено ручное размещение');
+};
 
 async function loadStep(file) {
   busy(true, 'Разбираю STEP… Для большой сборки это может занять около минуты.');
