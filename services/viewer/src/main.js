@@ -1,4 +1,4 @@
-// Просмотр 3D-моделей: IFC, SKP, STEP, glTF/GLB, OBJ, DAE. Всё считается в браузере.
+// Просмотр 3D-моделей: IFC, RVT, SKP, STEP, glTF/GLB, OBJ, DAE. Всё считается в браузере.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
@@ -150,7 +150,7 @@ function measureClick(hit) {
 }
 
 // ---------- открытие файлов ----------
-const LABEL = { ifc: 'IFC', skp: 'SketchUp (SKP)', stp: 'STEP', step: 'STEP', glb: 'glTF (GLB)', gltf: 'glTF', obj: 'OBJ', dae: 'Collada (DAE)' };
+const LABEL = { ifc: 'IFC', rvt: 'RVT', skp: 'SketchUp (SKP)', stp: 'STEP', step: 'STEP', glb: 'glTF (GLB)', gltf: 'glTF', obj: 'OBJ', dae: 'Collada (DAE)' };
 const ext = (n) => (n.match(/\.([a-z0-9]+)$/i)?.[1] || '').toLowerCase();
 $('#btnOpen').onclick = () => $('#file').click();
 $('#file').onchange = (e) => { if (e.target.files.length) openFiles([...e.target.files]); e.target.value = ''; };
@@ -162,7 +162,7 @@ async function openFiles(files) {
   const openButton = $('#btnOpen');
   if (openButton.disabled) return;
   const main = files.find((f) => LABEL[ext(f.name)]);
-  if (!main) { status('Этот формат не поддерживается. Откройте IFC, SKP, STEP (.stp, .step), GLB/glTF, OBJ или DAE.', 'err'); return; }
+  if (!main) { status('Этот формат не поддерживается. Откройте IFC, RVT, SKP, STEP (.stp, .step), GLB/glTF, OBJ или DAE.', 'err'); return; }
   const kind = ext(main.name);
   openButton.disabled = true;
   clearModel(); $('#welcome').hidden = true;
@@ -170,13 +170,15 @@ async function openFiles(files) {
   const t0 = performance.now();
   try {
     if (kind === 'ifc') await loadIfc(main);
+    else if (kind === 'rvt') await loadRvt(main);
     else if (kind === 'skp') await loadSkp(main);
     else if (kind === 'stp' || kind === 'step') await loadStep(main);
     else await loadGeneric(main, files, kind);
     fit(); applyClip();
     const n = model.ifc ? model.ifc.count : countMeshes();
-    $('#info').textContent = `${LABEL[kind]} · ${(main.size / 1048576).toFixed(1)} МБ · ${model.ifc ? 'элементов' : 'объектов'}: ${n} · ${dims()}`;
-    status(`Открыто за ${((performance.now() - t0) / 1000).toFixed(1)} с`);
+    const format = model.revitVersion ? `RVT · Revit ${model.revitVersion}` : LABEL[kind];
+    $('#info').textContent = `${format} · ${(main.size / 1048576).toFixed(1)} МБ · ${model.ifc ? 'элементов' : 'объектов'}: ${n} · ${dims()}`;
+    status(kind === 'rvt' ? 'RVT · геометрия может быть неполной' : `Открыто за ${((performance.now() - t0) / 1000).toFixed(1)} с`);
     document.title = `${main.name} — Просмотр 3D-моделей`;
   } catch (err) {
     console.error(err); clearModel(); $('#welcome').hidden = false;
@@ -186,6 +188,7 @@ async function openFiles(files) {
 function errorText(kind, err) {
   const m = String(err?.message || err);
   if (/memory|allocation|Array buffer/i.test(m)) return 'Не хватило памяти браузера: модель слишком большая для просмотра онлайн.';
+  if (kind === 'rvt') return 'Не удалось построить 3D-модель из RVT. Попробуйте открыть экспорт этой модели в IFC. (' + m + ')';
   if (kind === 'skp') return 'Не удалось прочитать SKP. Попробуйте пересохранить файл в SketchUp или экспортировать в DAE/GLB. (' + m + ')';
   return 'Не удалось открыть файл: ' + m;
 }
@@ -242,6 +245,43 @@ async function loadSkp(file) {
     meshes.forEach((o, i) => { const mt = res.meta[i]; o.userData.skp = mt; o.name = mt.name && mt.name !== 'ROOT' ? mt.name : (mt.def && mt.def !== 'ROOT_MODEL' ? mt.def : 'Геометрия модели'); });
     buildSkpTree(meshes);
   } else buildObjectTree(gltf.scene);
+}
+
+async function loadRvt(file) {
+  const buffer = await file.arrayBuffer();
+  const { glb, version, elements } = await new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('rvt-worker.js?v=1', BASE), { type: 'module' });
+    const fail = (message) => { worker.terminate(); reject(new Error(message)); };
+    worker.onmessage = ({ data }) => {
+      if (data.progress) { busy(true, data.progress); return; }
+      if (data.error) { fail(data.error); return; }
+      worker.terminate();
+      resolve(data);
+    };
+    worker.onerror = (event) => fail(event.message || 'Ошибка модуля RVT.');
+    worker.onmessageerror = () => fail('Не удалось получить геометрию RVT.');
+    worker.postMessage(buffer, [buffer]);
+  });
+
+  const { scene } = await new GLTFLoader().parseAsync(glb, '');
+  let meshCount = 0;
+  scene.traverse((object) => {
+    if (!object.isMesh) return;
+    meshCount++;
+    let node = object;
+    while (node && node.userData.entityIndex === undefined) node = node.parent;
+    if (node) {
+      const element = elements.get(node.userData.entityIndex);
+      if (element) {
+        object.name = element.name || object.name;
+        object.userData.rvt = element;
+      }
+    }
+  });
+  if (!meshCount) throw new Error('В файле не удалось прочитать геометрию элементов.');
+  model = { kind: 'rvt', name: file.name, units: 'м', revitVersion: version };
+  scene.name = file.name;
+  prepObject(scene); root.add(scene); buildObjectTree(scene);
 }
 
 async function loadStep(file) {
@@ -310,6 +350,11 @@ function selectObject(o) {
   const ms = (Array.isArray(selected.orig) ? selected.orig : [selected.orig]).map((m) => m.name).filter(Boolean);
   const tri = o.geometry.index ? o.geometry.index.count / 3 : o.geometry.attributes.position.count / 3;
   const u = model.units === 'м' ? ' м' : '';
+  const rvt = o.userData.rvt;
+  if (rvt) {
+    const rows = [['Имя', o.name], ['Тип IFC', rvt.type], ['Уровень', rvt.level || '—'], ['Габариты', `${s.x.toFixed(2)} × ${s.z.toFixed(2)} × ${s.y.toFixed(2)} м`]];
+    props([['Элемент Revit', rows]]); return;
+  }
   const sk = o.userData.skp;
   if (sk) {
     const rows = [['Имя', o.name], ['Компонент', sk.def && sk.def !== 'ROOT_MODEL' ? sk.def : '— (геометрия модели)'], ['Тег', sk.layer || '—'], ['Вложенность', sk.path || '—'], ['Габариты', `${s.x.toFixed(2)} × ${s.z.toFixed(2)} × ${s.y.toFixed(2)} м`]];

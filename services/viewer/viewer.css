@@ -14,7 +14,7 @@ button.primary{background:#0078d7;border-color:#0078d7;color:#fff}
 button.primary:hover{background:#006cc1;color:#fff}
 button.on{background:#fff4ea;border-color:#e07a3f;color:#b4541b}
 .body{flex:1;display:grid;grid-template-columns:320px minmax(0,1fr);min-height:0}
-aside{display:grid;grid-template-rows:minmax(0,1fr) minmax(0,1fr);background:#fff;border-right:1px solid #dfe4ea;min-height:0}
+aside{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) minmax(0,1fr);background:#fff;border-right:1px solid #dfe4ea;min-height:0}
 .pane{display:flex;flex-direction:column;min-height:0;border-bottom:1px solid #dfe4ea}
 .pane h2{margin:0;padding:9px 14px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#5b6b80;background:#f7f9fb;border-bottom:1px solid #e6eaef}
 #tree,#props{overflow:auto;padding:6px 8px 12px;flex:1}
