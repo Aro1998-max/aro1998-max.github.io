@@ -341,6 +341,16 @@ async function openFiles(files, append = false) {
   if ((mains.length > 1 || (append && models.length)) && (mains.some((f) => !canCombine(ext(f.name))) || (append && models.some((entry) => !canCombine(entry.kind))))) {
     status('В одной сборке можно открыть несколько файлов IFC и RVT.', 'err'); return;
   }
+  if ((mains.length > 1 || (append && models.length)) && mains.some((file) => ext(file.name) === 'rvt')) {
+    const dialog = $('#rvtPlacement');
+    if (dialog.open) return;
+    const confirmed = await new Promise((resolve) => {
+      dialog.returnValue = '';
+      dialog.addEventListener('close', () => resolve(dialog.returnValue === 'internal'), { once: true });
+      dialog.showModal();
+    });
+    if (!confirmed) return;
+  }
   openButton.disabled = true; addButton.disabled = true;
   if (!append) clearModel();
   $('#welcome').hidden = true;

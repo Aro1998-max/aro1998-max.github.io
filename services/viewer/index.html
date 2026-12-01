@@ -6,7 +6,7 @@
 <title>Просмотр 3D-моделей — IFC, RVT, SKP, STEP, GLB, OBJ, DAE</title>
 <meta name="description" content="Откройте IFC, Revit (RVT), SketchUp (SKP), STEP (STP), glTF/GLB, OBJ или DAE прямо в браузере. Файл никуда не отправляется.">
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="viewer.css?v=7">
+<link rel="stylesheet" href="viewer.css?v=8">
 </head>
 <body>
 <header>
@@ -43,11 +43,19 @@
   </main>
 </div>
 <input id="file" type="file" accept=".ifc,.rvt,.skp,.stp,.step,.glb,.gltf,.obj,.mtl,.dae,.bin,.png,.jpg,.jpeg" multiple hidden>
+<dialog id="rvtPlacement" aria-labelledby="rvtPlacementTitle">
+  <form method="dialog">
+    <h2 id="rvtPlacementTitle">Как разместить RVT?</h2>
+    <button type="button" disabled>По общим координатам Revit</button>
+    <p>Просмотрщик пока не получает общие координаты из RVT. Для такой сборки откройте IFC, экспортированные по общим координатам.</p>
+    <div><button value="cancel" autofocus>Отмена</button> <button class="primary" value="internal">Совместить внутренние начала</button></div>
+  </form>
+</dialog>
 <div id="visibilityMenu" aria-label="Видимость элементов" hidden>
   <button id="visibilityAction" type="button"></button>
   <button id="visibilityCategory" type="button"></button>
 </div>
 <!-- сборка: npm i three@0.170.0 web-ifc@0.0.66 openskp@1.5.0 esbuild; node src/patch-openskp.cjs node_modules/openskp/dist/index.mjs; esbuild src/main.js и src/skp-worker.js (см. историю коммитов) -->
-<script type="module" src="viewer.js?v=10"></script>
+<script type="module" src="viewer.js?v=11"></script>
 </body>
 </html>
